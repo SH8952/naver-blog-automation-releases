@@ -3639,7 +3639,7 @@ async function callAI(prompt, maxOutputTokens = 8192) {
 
   if (provider === 'openai') {
     const apiKey = (store.get('settings.openaiKey', '') || '').trim();
-    const model  = store.get('settings.openaiModel', 'gpt-6.1-sol');
+    const model  = store.get('settings.openaiModel', 'gpt-6.2-sol');
     if (!apiKey) throw new Error('OpenAI API 키가 설정되지 않았습니다.\n환경설정에서 키를 입력해 주세요.');
     return callOpenAI(apiKey, prompt, model, maxOutputTokens);
   }
@@ -3687,9 +3687,38 @@ async function callAI(prompt, maxOutputTokens = 8192) {
 
   // 기본: Gemini
   const apiKey = (store.get('settings.geminiKey', '') || '').trim();
-  const model  = store.get('settings.geminiModel', 'gemini-3.5-flash-lite');
+  const primaryModel = store.get('settings.geminiModel', 'gemini-3.5-flash-lite');
   if (!apiKey) throw new Error('Gemini API 키가 설정되지 않았습니다.\n환경설정에서 키를 입력해 주세요.');
-  return callGemini(apiKey, prompt, model, maxOutputTokens);
+
+  // 2026-12-07 추가: Groq 공급자와 동일한 폴백 체인을 Gemini에도 추가 —
+  // 기존엔 Gemini가 할당량 초과/과부하(quota·overloaded·high demand류)
+  // 오류를 반환하면 재시도 없이 바로 전체 실패였음. 구글 공식 개발자
+  // 포럼 확인 결과 이런 과부하 오류는 특정 모델 하나에 국한되지 않고
+  // 여러 최신 모델(gemini-3.5-flash-lite, gemini-3.8-flash 등)에서
+  // 광범위하게 보고되고 있어, "기본 모델 이름만 교체"보다 자동 폴백이
+  // 더 근본적인 대응이라 판단함(2026-12-07 사용자 확인, AskUserQuestion
+  // "자동 재시도 + 보조 모델 전환" 선택). 유료 전용 모델(gemini-3.1-
+  // pro-preview, gemini-2.5-pro)은 과금 설정 여부를 알 수 없어 자동
+  // 전환 대상에서 제외 — 무료 모델끼리만 전환한다.
+  const geminiFallbackChain = [primaryModel];
+  for (const m of ['gemini-3.6-flash', 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite']) {
+    if (!geminiFallbackChain.includes(m)) geminiFallbackChain.push(m);
+  }
+
+  let lastGeminiErr = null;
+  for (const model of geminiFallbackChain) {
+    try {
+      const result = await callGemini(apiKey, prompt, model, maxOutputTokens);
+      if (model !== primaryModel) writeLog('WARN', 'AI', `Gemini 폴백 모델 사용: ${model}`);
+      return result;
+    } catch (e) {
+      const isOverload = /overloaded|quota|rate.?limit|resource_exhausted|unavailable|429|503|high demand|과부하|할당량/i.test(e.message);
+      writeLog('WARN', 'AI', `Gemini [${model}] 오류`, e.message.slice(0, 120));
+      lastGeminiErr = e;
+      if (!isOverload) throw e;
+    }
+  }
+  throw new Error(`Gemini 모델 전체 과부하/할당량 초과 (시도: ${geminiFallbackChain.join(', ')})\n잠시 후 다시 시도하거나 Groq로 전환하세요.\n\n원인: ${lastGeminiErr?.message?.slice(0, 100) || ''}`);
 }
 
 // ── IPC: Groq API 테스트 ─────────────────────────────────────
@@ -4289,6 +4318,18 @@ function countTopHeadings(text) {
   return normalized.split(/\r?\n/).filter(l => /^##\s+/.test(l.trim())).length;
 }
 
+// 2026-12-06 추가: 본문 안의 중분류(###) 개수를 센다. splitBodyForImages의
+// 빠른 경로(h3Idx.length>=4)와 본문 중간 링크 카드 삽입 로직("part2 안에
+// 항상 대분류2 제목이 있다"는 전제)이 모두 "중분류 정확히 4개(대분류 2개
+// × 중분류 각 2개)"를 전제로 하는데, 기존 구조 보정 재시도는 대분류(##)
+// 개수만 확인하고 중분류 개수는 확인하지 않아, 중분류 개수가 어긋나도
+// (3개·5개 등) 재시도 없이 지나가 링크 카드가 조용히 생략되는 문제가
+// 실사용으로 확인됨(2026-12-05 로그: "part2 내 대분류2 제목을 찾지 못함").
+function countSubHeadings(text) {
+  const normalized = (text || '').replace(/([^\n#])(#{2,4}\s)/g, '$1\n$2');
+  return normalized.split(/\r?\n/).filter(l => /^###\s+/.test(l.trim())).length;
+}
+
 // ── 해시태그 정규화 (중복 제거 + # 통일 + 한글만) ───────────
 function normalizeHashtags(tags) {
   if (!Array.isArray(tags)) return [];
@@ -4433,7 +4474,31 @@ async function generatePostContent(params) {
     }
 
     const prompt = buildPrompt({ ...params, referenceItems, customStyleSummary });
-    let result = await callAI(prompt);
+    // 2026-12-07 추가: post:suggestKeywords(키워드 자동 생성)에 이미 있던
+    // "JSON 파싱 실패 시 자동 재시도(최대 2회)" 로직을 본문 생성에도 동일
+    // 적용. 2026-07-22엔 이 경로(본문 생성)에 넣었다가 "당시 실제 원인은
+    // 키워드 자동 생성 쪽"이라고 판단해 원상복구하고 키워드 자동 생성
+    // 쪽에만 남겨뒀었음 — 그런데 2026-12-05·12-07 실사용 로그에서
+    // "글 생성 오류" 팝업("Gemini 응답 파싱 오류: ... Bad control
+    // character in JSON")으로 실제 재현되어, 이번엔 본문 생성 경로
+    // 자체가 원인으로 확인됨(사용자 확인 후 적용, AskUserQuestion A 선택).
+    let result;
+    let lastParseErr = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        result = await callAI(prompt);
+        lastParseErr = null;
+        break;
+      } catch (e) {
+        lastParseErr = e;
+        if (/JSON으로 파싱할 수 없습니다/.test(e.message) && attempt < 3) {
+          writeLog('WARN', 'AI', `글 생성 — JSON 파싱 실패, 자동 재시도 ${attempt}회차`, e.message.slice(0, 120));
+          continue;
+        }
+        break;
+      }
+    }
+    if (lastParseErr) throw lastParseErr;
 
     // 후처리
     const applyPostProcess = (r) => {
@@ -4477,11 +4542,12 @@ async function generatePostContent(params) {
     // 보정을 먼저 하고 글자수 보완을 항상 마지막에 실행해, 어떤 경우에도
     // 최종 결과가 targetMin 이상이 되도록 순서를 바꿨다.
     let topHeadingCount = countTopHeadings(result.body);
-    if (topHeadingCount < 2) {
-      writeLog('WARN', 'AI', `대분류(##) 개수 부족 — 구조 보정 재시도 (현재 ${topHeadingCount}개)`);
+    let subHeadingCount = countSubHeadings(result.body);
+    if (topHeadingCount < 2 || subHeadingCount !== 4) {
+      writeLog('WARN', 'AI', `구조 개수 부족/불일치 — 구조 보정 재시도 (현재 대분류 ${topHeadingCount}개, 중분류 ${subHeadingCount}개)`);
       const structurePrompt = `${AI_PERSONA}
 아래는 "${params.topic}"에 대해 작성된 블로그 글의 본문(body)입니다.
-현재 대분류(##) 제목이 ${topHeadingCount}개뿐이라 구조 규칙을 지키지 못했습니다.
+현재 대분류(##) 제목이 ${topHeadingCount}개, 중분류(###) 제목이 ${subHeadingCount}개로 구조 규칙(대분류 정확히 2개, 각 대분류 아래 중분류 정확히 2개 = 총 4개)을 지키지 못했습니다.
 
 [현재 본문]
 ${result.body}
@@ -4493,13 +4559,14 @@ ${structureCountRule}
 
       try {
         const restructured = await callAI(structurePrompt);
-        if (restructured && restructured.body && countTopHeadings(restructured.body) >= 2) {
+        if (restructured && restructured.body && countTopHeadings(restructured.body) >= 2 && countSubHeadings(restructured.body) === 4) {
           result.body = normalizeBodyHeadingLevels(stripCJK(restructured.body));
           chars = countChars(result);
           topHeadingCount = countTopHeadings(result.body);
-          writeLog('INFO', 'AI', `구조 보정 재시도 완료 — 대분류 ${topHeadingCount}개, ${chars}자`);
+          subHeadingCount = countSubHeadings(result.body);
+          writeLog('INFO', 'AI', `구조 보정 재시도 완료 — 대분류 ${topHeadingCount}개, 중분류 ${subHeadingCount}개, ${chars}자`);
         } else {
-          writeLog('WARN', 'AI', '구조 보정 재시도 결과도 기준 미달 — 원본 유지(이미지 배치는 글자수 기준 폴백 분할로 처리됨)');
+          writeLog('WARN', 'AI', '구조 보정 재시도 결과도 기준 미달 — 원본 유지(이미지 배치는 글자수 기준 폴백 분할로, 링크 카드는 조건 미충족 시 생략으로 처리됨)');
         }
       } catch (e) {
         writeLog('WARN', 'AI', '구조 보정 재시도 실패', e.message);
@@ -4605,7 +4672,25 @@ ipcMain.handle('post:generate', async (event, params) => generatePostContent(par
 ipcMain.handle('post:regenerateSection', async (event, params) => {
   try {
     const prompt = buildPrompt({ ...params, section: params.section });
-    const result = await callAI(prompt);
+    // 2026-12-07 추가: 전체 생성(generatePostContent)과 동일한 이유로
+    // 섹션 재생성에도 "JSON 파싱 실패 시 자동 재시도(최대 2회)" 적용.
+    let result;
+    let lastParseErr = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        result = await callAI(prompt);
+        lastParseErr = null;
+        break;
+      } catch (e) {
+        lastParseErr = e;
+        if (/JSON으로 파싱할 수 없습니다/.test(e.message) && attempt < 3) {
+          writeLog('WARN', 'AI', `섹션 재생성 — JSON 파싱 실패, 자동 재시도 ${attempt}회차`, e.message.slice(0, 120));
+          continue;
+        }
+        break;
+      }
+    }
+    if (lastParseErr) throw lastParseErr;
     // ## 헤더 유지 (toNaverHtml 박스 변환용) + 한자 후처리
     let text = stripCJK(result.text || '');
     // 2026-07-07: 본문(body) 재생성일 때만 헤딩 레벨 검증/자동 보정 적용
@@ -4618,11 +4703,12 @@ ipcMain.handle('post:regenerateSection', async (event, params) => {
       // 동일하게 구조 보정 재시도를 1회 수행한다(실패해도 splitBodyForImages의
       // 글자수 기준 폴백 분할이 안전망 역할을 하므로 발행 자체는 문제없음).
       let topHeadingCount = countTopHeadings(text);
-      if (topHeadingCount < 2) {
-        writeLog('WARN', 'AI', `본문 재생성 — 대분류(##) 개수 부족, 구조 보정 재시도 (현재 ${topHeadingCount}개)`);
+      let subHeadingCount = countSubHeadings(text);
+      if (topHeadingCount < 2 || subHeadingCount !== 4) {
+        writeLog('WARN', 'AI', `본문 재생성 — 구조 개수 부족/불일치, 구조 보정 재시도 (현재 대분류 ${topHeadingCount}개, 중분류 ${subHeadingCount}개)`);
         const structurePrompt = `${AI_PERSONA}
 아래는 "${params.topic}"에 대해 작성된 블로그 글의 본문(body)입니다.
-현재 대분류(##) 제목이 ${topHeadingCount}개뿐이라 구조 규칙을 지키지 못했습니다.
+현재 대분류(##) 제목이 ${topHeadingCount}개, 중분류(###) 제목이 ${subHeadingCount}개로 구조 규칙(대분류 정확히 2개, 각 대분류 아래 중분류 정확히 2개 = 총 4개)을 지키지 못했습니다.
 
 [현재 본문]
 ${text}
@@ -4633,9 +4719,9 @@ ${structureCountRule}
 - JSON 형식으로만 응답: {"body": "구조를 맞춘 전체 본문"}`;
         try {
           const restructured = await callAI(structurePrompt);
-          if (restructured && restructured.body && countTopHeadings(restructured.body) >= 2) {
+          if (restructured && restructured.body && countTopHeadings(restructured.body) >= 2 && countSubHeadings(restructured.body) === 4) {
             text = normalizeBodyHeadingLevels(stripCJK(restructured.body));
-            writeLog('INFO', 'AI', `본문 재생성 — 구조 보정 재시도 완료 (대분류 ${countTopHeadings(text)}개)`);
+            writeLog('INFO', 'AI', `본문 재생성 — 구조 보정 재시도 완료 (대분류 ${countTopHeadings(text)}개, 중분류 ${countSubHeadings(text)}개)`);
           } else {
             writeLog('WARN', 'AI', '본문 재생성 — 구조 보정 재시도 결과도 기준 미달, 원본 유지');
           }

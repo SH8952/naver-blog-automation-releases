@@ -23,7 +23,7 @@ const DEFAULTS = {
   aiProvider: 'gemini',
   geminiModel: 'gemini-3.5-flash-lite',
   groqModel: 'openai/gpt-oss-120b',
-  openaiModel: 'gpt-6.1-sol',
+  openaiModel: 'gpt-6.2-sol',
   claudeModel: 'claude-sonnet-5-5',
   sentenceStyle: 'auto', writingStyle: 'auto', personalExp: 'auto', tone: 'info',
   maxDailyPosts: 3, intervalMin: 30, intervalMax: 120, similarityThreshold: 70,
@@ -1223,16 +1223,15 @@ export default function Settings() {
           <div className="form-group">
             <label>Gemini 모델</label>
             <select className="input" value={form.geminiModel} onChange={e => set('geminiModel', e.target.value)}>
+              <option value="gemini-4-argon">Gemini 4 Argon — 차세대 플래그십 (무료/유료 미확인, 2026-12-15 단종 예정·주의, 2026-12 확인)</option>
               <option value="gemini-3.8-flash">Gemini 3.8 Flash — 최신 세대, 최고지능 (무료, 2026-11 확인)</option>
               <option value="gemini-3.6-flash">Gemini 3.6 Flash — 이전 세대 균형형 (무료, 2026-11 확인)</option>
               <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite — 절약·빠름 (무료, 권장)</option>
               <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite — 구형, 2027-05 단계적 종료 예정 (무료)</option>
               <option value="gemini-3-flash-preview">Gemini 3 Flash — 구형 균형 (무료)</option>
-              <option value="gemini-2.5-flash">Gemini 2.5 Flash — 구세대 안정적 가성비 (무료)</option>
               <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash-Lite — 구세대 초저가·최고속 (무료)</option>
               <option disabled>── 유료 전용 모델 ──</option>
               <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro — 최고급 추론·에이전틱 코딩 (유료 전용)</option>
-              <option value="gemini-2.5-pro">Gemini 2.5 Pro — 구세대 최상위 추론 (유료 전용)</option>
             </select>
           </div>
         </>)}
@@ -1262,7 +1261,6 @@ export default function Settings() {
             <select className="input" value={form.groqModel} onChange={e => set('groqModel', e.target.value)}>
               <option value="openai/gpt-oss-120b">GPT-OSS 120B — 최신 플래그십, 웹검색·코드실행 내장 (권장)</option>
               <option value="openai/gpt-oss-20b">GPT-OSS 20B — 초경량·초고속</option>
-              <option value="groq/compound">Compound — 에이전트 시스템 (웹검색·코드실행 자동판단)</option>
               <option disabled>── 프리미엄(고비용) 모델 ──</option>
               <option value="qwen/qwen3.8-27b">Qwen3.8 27B — Groq 내 최고지능 추론 (Preview, 2026-11 확인)</option>
             </select>
@@ -1295,11 +1293,11 @@ export default function Settings() {
           <div className="form-group">
             <label>OpenAI 모델</label>
             <select className="input" value={form.openaiModel} onChange={e => set('openaiModel', e.target.value)}>
-              <option value="gpt-6.1-sol">GPT-6.1 Sol — 지능·비용 균형, OpenAI 공식 권장 (권장, 2026-11 확인)</option>
+              <option value="gpt-6.2-sol">GPT-6.2 Sol — 지능·비용 균형, OpenAI 공식 추천 기본값 (권장, 2026-12 확인)</option>
               <option value="gpt-6.1-terra">GPT-6.1 Terra — 자연스러운 글쓰기 특화 (2026-11 확인)</option>
               <option value="gpt-6-luna">GPT-6 Luna — 경량·저비용, 고빈도 작업용 (2026-11 확인)</option>
               <option disabled>── 프리미엄(고비용) 모델 ──</option>
-              <option value="gpt-6-astra">GPT-6 Astra — 최상위 플래그십 (2026-11 확인)</option>
+              <option value="gpt-6.2-astra">GPT-6.2 Astra — 최상위 플래그십 (2026-12 확인)</option>
             </select>
           </div>
         </>)}
@@ -1330,7 +1328,8 @@ export default function Settings() {
           <div className="form-group">
             <label>Claude 모델</label>
             <select className="input" value={form.claudeModel} onChange={e => set('claudeModel', e.target.value)}>
-              <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5 — 빠름·저렴</option>
+              <option value="claude-haiku-5-5">Claude Haiku 5.5 — 빠름·저렴, 하이쿠 최신판 (권장, 2026-12 확인)</option>
+              <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5 — 빠름·저렴 (구버전, 최소보장기간 경과 — 종료 가능성 있음)</option>
               <option value="claude-sonnet-5-5">Claude Sonnet 5.5 — 속도·지능 균형, 신규 기본 모델 (권장, 2026-11 확인)</option>
               <option value="claude-sonnet-5">Claude Sonnet 5 — 이전 세대 균형 (2026-11 확인)</option>
               <option disabled>── 프리미엄(고비용) 모델 ──</option>
@@ -1338,6 +1337,7 @@ export default function Settings() {
               <option value="claude-opus-5-5">Claude Opus 5.5 — 신세대 최고품질 (2026-11 확인)</option>
               <option value="claude-fable-5">Claude Fable 5 — 최상위 플래그십 (최고비용)</option>
               <option value="claude-fable-5-1">Claude Fable 5.1 — 신세대 최상위 플래그십 (2026-11 확인)</option>
+              <option value="claude-mythos-5-2">Claude Mythos 5.2 — 신규 모델 계열(용도 미확인, 2026-12 확인)</option>
             </select>
           </div>
         </>)}
